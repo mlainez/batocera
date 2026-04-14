@@ -1,0 +1,83 @@
+#!/bin/sh
+#
+# S11share - FP2 override for SHARE/userdata partition mounting
+#
+# On the Fairphone 2, the standard batocera share detection (boot_part + 1)
+# doesn't work because of the A/B partition layout inside mmcblk0p20.
+# The data/SHARE partition is always mmcblk0p20p7 (7th partition in the
+# sub-MBR within mmcblk0p20).
+#
+
+if [ "$1" = "stop" ]; then
+    # umount all network configs
+    umount -l -a -t nfs,nfs2,nfs4 2>/dev/null
+    umount -l -a -t cifs 2>/dev/null
+    exit 0
+fi
+
+if [ "$1" != "start" ]; then
+    exit 0
+fi
+
+printf "Starting share (FP2): "
+
+# Fixed data partition device - the 7th subpartition inside mmcblk0p20
+DATA_DEV="/dev/mmcblk0p20p7"
+DATA_MAPPER="/dev/mapper/mmcblk0p20p7"
+
+# Ensure kpartx mappings exist (they should from initramfs, but be safe)
+if [ ! -e "$DATA_MAPPER" ] && [ ! -e "$DATA_DEV" ]; then
+    echo "Re-running kpartx for subpartition mappings..."
+    if command -v kpartx >/dev/null 2>&1; then
+        kpartx -asf /dev/mmcblk0p20 2>/dev/null || true
+    fi
+fi
+
+# Re-create convenience symlinks if needed
+if [ ! -e "$DATA_DEV" ] && [ -e "$DATA_MAPPER" ]; then
+    for dev in /dev/mapper/mmcblk0p20p*; do
+        [ -e "$dev" ] || continue
+        ln -sf "$dev" "/dev/$(basename "$dev")" 2>/dev/null || true
+    done
+fi
+
+# Resolve the actual device to use
+SHAREDEVICE=""
+if [ -e "$DATA_DEV" ]; then
+    SHAREDEVICE="$DATA_DEV"
+elif [ -e "$DATA_MAPPER" ]; then
+    SHAREDEVICE="$DATA_MAPPER"
+fi
+
+if [ -z "$SHAREDEVICE" ]; then
+    echo "ERROR: data partition not found at $DATA_DEV or $DATA_MAPPER"
+    echo "Falling back to RAM disk for /userdata"
+    mount -t tmpfs -o size=256M tmpfs /userdata
+else
+    FSTYPE=$(blkid "$SHAREDEVICE" 2>/dev/null | sed -e 's/^.* TYPE="\([^"]*\)".*$/\1/')
+    [ -z "$FSTYPE" ] && FSTYPE="ext4"
+
+    echo "Mounting $SHAREDEVICE ($FSTYPE) on /userdata..."
+    if ! mount -t "$FSTYPE" -o noatime "$SHAREDEVICE" /userdata; then
+        echo "ERROR: Failed to mount $SHAREDEVICE, falling back to RAM disk"
+        mount -t tmpfs -o size=256M tmpfs /userdata
+    fi
+fi
+
+# Handle extension tarballs (same as stock S11share)
+find /userdata/system -maxdepth 1 -name "extension_*.tar.gz" 2>/dev/null |
+    while read FILE; do
+        (cd / && gunzip -c "${FILE}" | tar xf -)
+    done
+
+# Process delayed usbmount devices (same as stock S11share)
+ls /var/run/usbmount.delay 2>/dev/null |
+    while read -r RULE; do
+        RTYPE=$(echo "${RULE}" | sed -e s+'^[0-9]*\.'++)
+        (. "/var/run/usbmount.delay/${RULE}"
+        /usr/share/usbmount/usbmount "${RTYPE}"
+        rm "/var/run/usbmount.delay/${RULE}")
+    done
+touch /var/run/batocera.share.mounted
+
+echo "done."

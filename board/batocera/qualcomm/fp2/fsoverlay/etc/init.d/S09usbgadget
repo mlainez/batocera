@@ -1,0 +1,132 @@
+#!/bin/sh
+#
+# S05usbgadget - Set up USB RNDIS gadget for SSH over USB
+#
+# Creates a USB RNDIS network gadget via configfs so the Fairphone 2
+# can be accessed via SSH over USB. The phone gets IP 10.15.19.82,
+# the host should configure its USB network interface to 10.15.19.1/24.
+#
+# Dropbear (SSH) listens on all interfaces, so no extra config needed.
+#
+
+GADGET_DIR="/sys/kernel/config/usb_gadget/g1"
+IFACE="usb0"
+DEVICE_IP="10.15.19.82"
+NETMASK="255.255.255.0"
+
+# USB IDs - use Linux Foundation test VID/PID for RNDIS gadget
+USB_VID="0x1d6b"  # Linux Foundation
+USB_PID="0x0104"  # Multifunction Composite Gadget
+USB_SERIAL="batocera-fp2"
+USB_MANUFACTURER="Batocera"
+USB_PRODUCT="Fairphone 2 USB Net"
+
+UDC=$(ls /sys/class/udc 2>/dev/null | head -1)
+
+start() {
+    echo "Setting up USB RNDIS gadget..."
+
+    # Ensure configfs is mounted
+    if [ ! -d /sys/kernel/config/usb_gadget ]; then
+        mount -t configfs none /sys/kernel/config 2>/dev/null
+    fi
+
+    if [ ! -d /sys/kernel/config/usb_gadget ]; then
+        echo "ERROR: configfs usb_gadget not available"
+        return 1
+    fi
+
+    # Create gadget
+    mkdir -p "${GADGET_DIR}"
+    echo "${USB_VID}" > "${GADGET_DIR}/idVendor"
+    echo "${USB_PID}" > "${GADGET_DIR}/idProduct"
+
+    # Device descriptors
+    mkdir -p "${GADGET_DIR}/strings/0x409"
+    echo "${USB_SERIAL}"       > "${GADGET_DIR}/strings/0x409/serialnumber"
+    echo "${USB_MANUFACTURER}" > "${GADGET_DIR}/strings/0x409/manufacturer"
+    echo "${USB_PRODUCT}"      > "${GADGET_DIR}/strings/0x409/product"
+
+    # RNDIS function (widest host compatibility: Windows/Mac/Linux)
+    mkdir -p "${GADGET_DIR}/functions/rndis.usb0"
+
+    # Configuration
+    mkdir -p "${GADGET_DIR}/configs/c.1/strings/0x409"
+    echo "RNDIS" > "${GADGET_DIR}/configs/c.1/strings/0x409/configuration"
+    echo 500     > "${GADGET_DIR}/configs/c.1/MaxPower"
+
+    # Link function to configuration
+    if [ ! -e "${GADGET_DIR}/configs/c.1/rndis.usb0" ]; then
+        ln -s "${GADGET_DIR}/functions/rndis.usb0" "${GADGET_DIR}/configs/c.1/rndis.usb0"
+    fi
+
+    # Bind to UDC
+    if [ -z "${UDC}" ]; then
+        echo "WARNING: No UDC found, gadget created but not bound"
+    else
+        echo "${UDC}" > "${GADGET_DIR}/UDC"
+    fi
+
+    # Wait briefly for the interface to appear
+    local i=0
+    while [ ! -d "/sys/class/net/${IFACE}" ] && [ $i -lt 5 ]; do
+        sleep 1
+        i=$((i + 1))
+    done
+
+    # Configure network interface
+    if [ -d "/sys/class/net/${IFACE}" ]; then
+        ifconfig "${IFACE}" "${DEVICE_IP}" netmask "${NETMASK}" up
+        echo "USB gadget ${IFACE} up at ${DEVICE_IP}"
+    else
+        echo "WARNING: ${IFACE} interface not found after gadget setup"
+    fi
+}
+
+stop() {
+    echo "Stopping USB RNDIS gadget..."
+
+    # Bring down interface
+    ifconfig "${IFACE}" down 2>/dev/null
+
+    # Unbind from UDC
+    if [ -f "${GADGET_DIR}/UDC" ]; then
+        echo "" > "${GADGET_DIR}/UDC" 2>/dev/null
+    fi
+
+    # Remove configuration links
+    rm -f "${GADGET_DIR}/configs/c.1/rndis.usb0" 2>/dev/null
+
+    # Remove configuration strings
+    rmdir "${GADGET_DIR}/configs/c.1/strings/0x409" 2>/dev/null
+    rmdir "${GADGET_DIR}/configs/c.1" 2>/dev/null
+
+    # Remove function
+    rmdir "${GADGET_DIR}/functions/rndis.usb0" 2>/dev/null
+
+    # Remove gadget strings and gadget
+    rmdir "${GADGET_DIR}/strings/0x409" 2>/dev/null
+    rmdir "${GADGET_DIR}" 2>/dev/null
+
+    echo "USB gadget removed"
+}
+
+case "$1" in
+    start)
+        start
+        ;;
+    stop)
+        stop
+        ;;
+    restart)
+        stop
+        sleep 1
+        start
+        ;;
+    *)
+        echo "Usage: $0 {start|stop|restart}"
+        exit 1
+        ;;
+esac
+
+exit 0

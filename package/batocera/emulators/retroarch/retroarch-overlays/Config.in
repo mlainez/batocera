@@ -1,0 +1,7 @@
+config BR2_PACKAGE_RETROARCH_OVERLAYS
+    bool "retroarch-overlays"
+    help
+      Collection of overlay files for use with RetroArch, including
+      on-screen touch gamepad overlays for touchscreen devices.
+
+      https://github.com/libretro/common-overlays

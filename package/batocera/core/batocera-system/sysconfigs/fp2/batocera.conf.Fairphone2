@@ -1,0 +1,14 @@
+# fairphone 2 default values
+
+# no audio hardware — disable audio sync so games run at full speed
+global.retroarch.audio_driver=null
+global.retroarch.audio_sync=false
+
+# display settings
+display.rotate=1
+
+# enable retroarch touch overlay (SNES-style flat gamepad)
+global.retroarch.input_overlay_enable=true
+global.retroarch.input_overlay=/usr/share/libretro/overlays/gamepads/flat/snes.cfg
+global.retroarch.input_overlay_opacity=0.7
+global.retroarch.input_overlay_scale=1.0

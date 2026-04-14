@@ -78,15 +78,44 @@ endef
 BATOCERA_INITRAMFS_PRE_INSTALL_TARGET_HOOKS += BATOCERA_INITRAMFS_SM8550_EARLY_FIRMWARE
 endif
 
+# Fairphone 2: custom init with kpartx for subpartition mapping (RAUC A/B)
+ifeq ($(BR2_PACKAGE_BATOCERA_TARGET_FP2),y)
+BATOCERA_INITRAMFS_DEPENDENCIES += multipath-tools lvm2
+define BATOCERA_INITRAMFS_FP2_SETUP
+	mkdir -p $(INITRAMFS_DIR)
+	# Replace default init with FP2-specific init (kpartx + ext4 rootfs)
+	cp $(BR2_EXTERNAL_BATOCERA_PATH)/board/batocera/qualcomm/fp2/init \
+	    $(INITRAMFS_DIR)/init
+	chmod +x $(INITRAMFS_DIR)/init
+	# Copy kpartx and dmsetup binaries
+	mkdir -p $(INITRAMFS_DIR)/sbin
+	cp $(TARGET_DIR)/sbin/kpartx $(INITRAMFS_DIR)/sbin/ 2>/dev/null || \
+	    cp $(TARGET_DIR)/usr/sbin/kpartx $(INITRAMFS_DIR)/sbin/ 2>/dev/null || true
+	cp $(TARGET_DIR)/sbin/dmsetup $(INITRAMFS_DIR)/sbin/ 2>/dev/null || \
+	    cp $(TARGET_DIR)/usr/sbin/dmsetup $(INITRAMFS_DIR)/sbin/ 2>/dev/null || true
+	# Copy required shared libraries for kpartx and dmsetup
+	$(BR2_EXTERNAL_BATOCERA_PATH)/board/batocera/qualcomm/fp2/scripts/copy-initramfs-libs.sh \
+	    "$(TARGET_DIR)" "$(INITRAMFS_DIR)" "$(TARGET_CROSS)"
+endef
+BATOCERA_INITRAMFS_POST_INSTALL_TARGET_HOOKS += BATOCERA_INITRAMFS_FP2_SETUP
+endif
+
 define BATOCERA_INITRAMFS_INSTALL_TARGET_CMDS
 	mkdir -p $(INITRAMFS_DIR)
 	cp $(BR2_EXTERNAL_BATOCERA_PATH)/package/batocera/boot/batocera-initramfs/init \
 	    $(INITRAMFS_DIR)/init
 	$(BATOCERA_INITRAMFS_MAKE_ENV) $(MAKE) $(BATOCERA_INITRAMFS_MAKE_OPTS) -C $(@D) install
+endef
+
+# Pack the initramfs into cpio/uInitrd/compressed archives.
+# This runs as the LAST post-install hook so that board-specific hooks
+# (e.g. FP2 kpartx setup) have already modified the initramfs contents.
+define BATOCERA_INITRAMFS_PACK
 	(cd $(INITRAMFS_DIR) && find . | cpio -H newc -o > $(BINARIES_DIR)/initrd)
-	(cd $(BINARIES_DIR) && mkimage -A $(BATOCERA_INITRAMFS_INITRDA) \
+	(cd $(BINARIES_DIR) && $(HOST_DIR)/bin/mkimage -A $(BATOCERA_INITRAMFS_INITRDA) \
 	    -O linux -T ramdisk -C none -a 0 -e 0 -n initrd -d ./initrd ./uInitrd)
 	$(COMPRESSION_TYPE_COMMAND)
 endef
+BATOCERA_INITRAMFS_POST_INSTALL_TARGET_HOOKS += BATOCERA_INITRAMFS_PACK
 
 $(eval $(kconfig-package))

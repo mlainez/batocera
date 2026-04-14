@@ -6,7 +6,7 @@
 # Version: GroovyMAME 0.276 - Switchres 2.21e
 MAME_VERSION = gm0276sr221e
 MAME_SITE = $(call github,antonioginer,GroovyMAME,$(MAME_VERSION))
-MAME_DEPENDENCIES += expat flac fontconfig glm jpeg libpng lua pulseaudio 
+MAME_DEPENDENCIES += expat flac fontconfig glm jpeg libpng lua pulseaudio
 MAME_DEPENDENCIES += rapidjson sdl2 sdl2_ttf sqlite zlib
 
 MAME_LICENSE = MAME
@@ -41,6 +41,8 @@ ifeq ($(BR2_PACKAGE_BATOCERA_TARGET_X86_64_ANY),y)
 MAME_CROSS_ARCH = x86_64
 # sm8550 has OpenGL
 else ifeq ($(BR2_PACKAGE_BATOCERA_TARGET_SM8550),y)
+MAME_CROSS_OPTS += NO_X11=1 NO_USE_XINPUT=1 NO_USE_BGFX_KHRONOS=1
+else ifeq ($(BR2_PACKAGE_BATOCERA_TARGET_FP2),y)
 MAME_CROSS_OPTS += NO_X11=1 NO_USE_XINPUT=1 NO_USE_BGFX_KHRONOS=1
 # other archs are embedded, no X11, no OpenGL (only ES)
 else
@@ -90,6 +92,10 @@ endif
 
 ifeq ($(BR2_cortex_a17),y)
 MAME_CFLAGS += -mcpu=cortex-a17 -mtune=cortex-a17 -mfloat-abi=hard
+endif
+
+ifeq ($(BR2_cortex_a15),y)
+MAME_CFLAGS += -mcpu=cortex-a15 -mtune=cortex-a15
 endif
 
 ifeq ($(BR2_cortex_a55),y)

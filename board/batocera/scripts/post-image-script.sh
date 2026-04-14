@@ -65,7 +65,10 @@ do
     (cd "${BATOCERA_BINARIES_DIR}/boot" && tar -I "xz -T0" -cf "${BATOCERA_BINARIES_DIR}/images/${BATOCERA_SUBTARGET}/boot.tar.xz" *) || exit 1
 
     # rename the squashfs : the .update is the version that will be renamed at boot to replace the old version
-    mv "${BATOCERA_BINARIES_DIR}/boot/boot/batocera.update" "${BATOCERA_BINARIES_DIR}/boot/boot/batocera" || exit 1
+    # (not all boards use squashfs, e.g. FP2 uses ext4 rootfs with RAUC A/B)
+    if [ -f "${BATOCERA_BINARIES_DIR}/boot/boot/batocera.update" ]; then
+        mv "${BATOCERA_BINARIES_DIR}/boot/boot/batocera.update" "${BATOCERA_BINARIES_DIR}/boot/boot/batocera" || exit 1
+    fi
 
     # create *.img
     if [ "${BATOCERA_LOWER_TARGET}" = "${BATOCERA_SUBTARGET}" ]; then
@@ -94,6 +97,14 @@ do
     fi
     ###
     "${HOST_DIR}/bin/genimage" --rootpath="${TARGET_DIR}" --inputpath="${BATOCERA_BINARIES_DIR}/boot" --outputpath="${BATOCERA_BINARIES_DIR}" --config="${BATOCERA_BINARIES_DIR}/genimage.cfg" --tmppath="${GENIMAGE_TMP}" || exit 1
+
+    # Run board-specific post-genimage hook if it exists (e.g. for writing
+    # raw U-Boot environment into the image at a specific offset)
+    BATOCERA_POST_GENIMAGE="${GENIMAGEDIR}/post-genimage.sh"
+    if [ -f "${BATOCERA_POST_GENIMAGE}" ]; then
+        echo "running post-genimage hook: ${BATOCERA_POST_GENIMAGE}" >&2
+        bash "${BATOCERA_POST_GENIMAGE}" "${HOST_DIR}" "${GENIMAGEDIR}" "${BUILD_DIR}" "${BINARIES_DIR}" "${TARGET_DIR}" "${BATOCERA_BINARIES_DIR}" || exit 1
+    fi
 
     rm -f "${BATOCERA_BINARIES_DIR}/boot.vfat" || exit 1
     rm -f "${BATOCERA_BINARIES_DIR}/userdata.ext4" || exit 1

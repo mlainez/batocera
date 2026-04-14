@@ -1,0 +1,82 @@
+#!/bin/sh
+#
+# S49rauc - RAUC boot slot validation for Fairphone 2 A/B update
+#
+# On successful boot, marks the current slot as "good" and resets
+# BOOT_X_LEFT=3 so lk2nd won't decrement it to zero on future boots.
+#
+# Runs after basic system init but before user services.
+#
+
+DAEMON=/usr/bin/rauc
+NAME=rauc
+DESC="RAUC slot validation"
+
+get_booted_slot() {
+    local root_dev
+    root_dev=$(awk '$2 == "/" {print $1}' /proc/mounts)
+    case "$root_dev" in
+        *mmcblk0p20p5*) echo "A" ;;
+        *mmcblk0p20p6*) echo "B" ;;
+        *) echo "unknown" ;;
+    esac
+}
+
+start() {
+    echo "Starting $DESC..."
+
+    # Ensure RAUC status directory exists
+    mkdir -p /userdata/system/rauc
+
+    # Determine which slot we actually booted from
+    BOOTNAME=$(get_booted_slot)
+    if [ "$BOOTNAME" = "unknown" ]; then
+        echo "WARNING: Could not determine booted slot from /proc/mounts"
+        return 1
+    fi
+
+    echo "Booted slot: $BOOTNAME"
+
+    # Check current state - if BOOT_X_LEFT < 3, we haven't marked good yet
+    LEFT=$(fw_printenv -n "BOOT_${BOOTNAME}_LEFT" 2>/dev/null || echo "0")
+
+    if [ "$LEFT" != "3" ]; then
+        echo "Marking slot $BOOTNAME as good (BOOT_${BOOTNAME}_LEFT was $LEFT)..."
+
+        # Tell RAUC this boot was successful
+        if $DAEMON status mark-good 2>/dev/null; then
+            echo "RAUC mark-good succeeded"
+        else
+            echo "WARNING: RAUC mark-good failed (RAUC may not be fully configured yet)"
+        fi
+
+        # Reset the boot counter to maximum
+        fw_setenv "BOOT_${BOOTNAME}_LEFT" "3"
+        echo "BOOT_${BOOTNAME}_LEFT set to 3"
+    else
+        echo "Slot $BOOTNAME already marked good"
+    fi
+}
+
+stop() {
+    echo "Stopping $DESC..."
+    # Nothing to stop - this is a one-shot service
+}
+
+status() {
+    echo "=== RAUC Status ==="
+    $DAEMON status 2>/dev/null || echo "RAUC not available"
+    echo ""
+    echo "=== U-Boot Environment ==="
+    fw_printenv BOOT_ORDER BOOT_A_LEFT BOOT_B_LEFT 2>/dev/null || echo "U-Boot env not accessible"
+}
+
+case "$1" in
+    start)   start ;;
+    stop)    stop ;;
+    restart) stop; start ;;
+    status)  status ;;
+    *)       echo "Usage: $0 {start|stop|restart|status}"; exit 1 ;;
+esac
+
+exit 0

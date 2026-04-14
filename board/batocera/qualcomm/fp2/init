@@ -1,0 +1,198 @@
+#!/bin/ash
+#
+# Batocera initramfs for Fairphone 2 with RAUC A/B support
+#
+# This init script handles the "partition-in-partition" layout where
+# mmcblk0p20 (Android userdata) contains an MBR partition table with
+# subpartitions. kpartx is used to create device-mapper nodes for these.
+#
+# Kernel cmdline params:
+#   rootfs=    - subpartition device for rootfs (e.g., /dev/mmcblk0p20p5)
+#   bootpart=  - subpartition device for boot   (e.g., /dev/mmcblk0p20p1)
+#   rauc.slot= - current RAUC slot (A or B), informational
+#
+
+echo_kmsg() {
+    echo "[batocera-fp2] $*" > /dev/kmsg 2>/dev/null
+    echo "[batocera-fp2] $*"
+}
+
+get_kernel_param() {
+    local param="$1"
+    for word in $(cat /proc/cmdline); do
+        case "$word" in
+            ${param}=*) echo "${word#*=}"; return ;;
+        esac
+    done
+}
+
+# Extract base device and subpartition number from a device path.
+# e.g. /dev/mmcblk0p20p5 -> base=/dev/mmcblk0p20 partnum=5
+# Uses only shell builtins (no grep/sed needed in initramfs).
+parse_device_path() {
+    local dev="$1"
+    # Strip the trailing pN suffix: /dev/mmcblk0p20p5 -> /dev/mmcblk0p20
+    PARSED_BASE="${dev%p[0-9]*}"
+    # If stripping failed (no match), the path is malformed
+    if [ "${PARSED_BASE}" = "${dev}" ]; then
+        PARSED_BASE=""
+        PARSED_PARTNUM=""
+        return 1
+    fi
+    # Extract partition number: everything after the last 'p'
+    local suffix="${dev#${PARSED_BASE}p}"
+    PARSED_PARTNUM="${suffix}"
+}
+
+do_root() {
+    mkdir -p /boot_root /new_root /overlay_root /sys /proc /dev /run /tmp || return 1
+    mount -t proc  -o nodev,noexec,nosuid proc  /proc   || return 1
+    mount -t sysfs -o nodev,noexec,nosuid sysfs /sys    || return 1
+    mount -t devtmpfs -o mode=0755 none /dev             || return 1
+    mount -t tmpfs -o nosuid,nodev,mode=0755 run /run    || return 1
+    mkdir -p /dev/pts
+    mount -t devpts devpts /dev/pts 2>/dev/null
+
+    echo_kmsg "Batocera FP2 initramfs starting..."
+
+    # Read kernel command line parameters
+    local rootfs bootpart rauc_slot
+    rootfs=$(get_kernel_param "rootfs")
+    bootpart=$(get_kernel_param "bootpart")
+    rauc_slot=$(get_kernel_param "rauc.slot")
+
+    echo_kmsg "rootfs=${rootfs} bootpart=${bootpart} rauc.slot=${rauc_slot}"
+
+    if [ -z "${rootfs}" ]; then
+        echo_kmsg "ERROR: no rootfs= parameter on kernel command line"
+        return 1
+    fi
+
+    # --- Map subpartitions with kpartx ---
+    # rootfs is like /dev/mmcblk0p20p5, base device is /dev/mmcblk0p20
+    local base_device part_num
+
+    parse_device_path "${rootfs}" || {
+        echo_kmsg "ERROR: failed to parse device path: ${rootfs}"
+        return 1
+    }
+    base_device="${PARSED_BASE}"
+    part_num="${PARSED_PARTNUM}"
+
+    echo_kmsg "Parsed: rootfs=${rootfs} base=${base_device} partnum=${part_num}"
+
+    echo_kmsg "Base device: ${base_device}, waiting..."
+
+    # Wait for the base device to appear
+    local timeout=10
+    local i=0
+    while [ ! -b "${base_device}" ] && [ $i -lt $timeout ]; do
+        sleep 1
+        i=$((i + 1))
+    done
+
+    if [ ! -b "${base_device}" ]; then
+        echo_kmsg "ERROR: ${base_device} not found after ${timeout}s"
+        return 1
+    fi
+
+    echo_kmsg "Running kpartx to map subpartitions in ${base_device}..."
+    kpartx -asf "${base_device}" || {
+        echo_kmsg "ERROR: kpartx failed on ${base_device}"
+        return 1
+    }
+
+    # Create device nodes in /dev for kpartx-mapped subpartitions.
+    # kpartx creates /dev/mapper/mmcblk0p20pN — we need /dev/mmcblk0p20pN
+    # to match the rootfs= and bootpart= paths from the kernel cmdline.
+    #
+    # Available busybox applets: cat, cp, echo, ls, mkdir, mknod, mount, sleep
+    # NOT available: basename, ln, tr, grep, sed, chmod, readlink
+    local base_name="${base_device##*/}"
+    for dev in /dev/mapper/${base_name}p*; do
+        [ -e "${dev}" ] || continue
+        local dev_name="${dev##*/}"
+        # Read major:minor from sysfs block device info
+        local majmin=""
+        if [ -f "/sys/class/block/${dev_name}/dev" ]; then
+            majmin=$(cat "/sys/class/block/${dev_name}/dev")
+        fi
+        if [ -n "${majmin}" ]; then
+            # majmin is "M:m" — extract major and minor using shell builtins
+            local major="${majmin%%:*}"
+            local minor="${majmin##*:}"
+            mknod "/dev/${dev_name}" b "${major}" "${minor}" 2>/dev/null || true
+            echo_kmsg "  Created /dev/${dev_name} (${major}:${minor})"
+        else
+            # Fallback: copy the device node directly
+            cp -a "${dev}" "/dev/${dev_name}" 2>/dev/null || true
+            echo_kmsg "  Copied /dev/${dev_name} (no sysfs info)"
+        fi
+    done
+
+    echo_kmsg "Subpartition devices created"
+
+    # --- Wait for rootfs device ---
+    echo_kmsg "Waiting for rootfs device: ${rootfs}"
+    timeout=20
+    i=0
+    while [ ! -e "${rootfs}" ] && [ $i -lt $timeout ]; do
+        sleep 1
+        i=$((i + 1))
+    done
+
+    if [ ! -e "${rootfs}" ]; then
+        echo_kmsg "ERROR: ${rootfs} not available after ${timeout}s"
+        return 1
+    fi
+
+    # --- Mount rootfs directly (ext4, read-write) ---
+    echo_kmsg "Mounting rootfs ${rootfs} on /new_root..."
+    mount -t ext4 -o rw,noatime "${rootfs}" /new_root || {
+        echo_kmsg "ERROR: failed to mount rootfs ${rootfs}"
+        return 1
+    }
+
+    # --- Mount boot partition ---
+    if [ -n "${bootpart}" ]; then
+        echo_kmsg "Waiting for boot device: ${bootpart}"
+        timeout=10
+        i=0
+        while [ ! -e "${bootpart}" ] && [ $i -lt $timeout ]; do
+            sleep 1
+            i=$((i + 1))
+        done
+
+        if [ -e "${bootpart}" ]; then
+            mkdir -p /new_root/boot
+            echo_kmsg "Mounting boot partition ${bootpart} on /new_root/boot..."
+            mount -t ext2 -o ro "${bootpart}" /new_root/boot || {
+                echo_kmsg "WARNING: failed to mount boot partition ${bootpart}"
+            }
+        else
+            echo_kmsg "WARNING: boot device ${bootpart} not available"
+        fi
+    fi
+
+    # --- Move virtual filesystems ---
+    mount --move /sys  /new_root/sys   || return 1
+    mount --move /proc /new_root/proc  || return 1
+    mount --move /dev  /new_root/dev   || return 1
+    mount --move /run  /new_root/run   2>/dev/null
+
+    # --- Switch root ---
+    echo_kmsg "Switching root to /new_root..."
+    exec switch_root /new_root /sbin/init || return 1
+}
+
+if ! do_root; then
+    echo "batocera-fp2 initramfs: boot failed!"
+    echo "Dropping to emergency shell..."
+
+    # Try to set up a debug console
+    mount -t proc proc /proc 2>/dev/null
+    mount -t sysfs sysfs /sys 2>/dev/null
+    mount -t devtmpfs none /dev 2>/dev/null
+
+    /bin/ash
+fi

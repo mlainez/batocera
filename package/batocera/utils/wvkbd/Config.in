@@ -1,0 +1,7 @@
+config BR2_PACKAGE_WVKBD
+    bool "wvkbd"
+    depends on BR2_PACKAGE_WAYLAND
+    help
+      On-screen virtual keyboard for Wayland compositors.
+
+      https://github.com/jjsullivan5196/wvkbd
